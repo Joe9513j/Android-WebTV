@@ -1,0 +1,150 @@
+# =============================
+# Android Development Environment Setup Script with Logging
+# - Install OpenJDK 17 from local MSI
+# - Download & install Android SDK Command Line Tools
+# - Download & install Gradle 8.5
+# - Logs all output to setup-log.txt
+# =============================
+
+# --------- Logging Setup -----------
+$logFile = Join-Path $PWD "setup-log.txt"
+Start-Transcript -Path $logFile -Append
+
+# --------- 1. Check admin privileges -----------
+function Test-IsAdmin {
+    $currentUser = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    return $currentUser.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+if (-not (Test-IsAdmin)) {
+    Write-Host "Script is not running as Administrator. Relaunching with elevated privileges..."
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = "powershell.exe"
+    $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    $psi.Verb = "runas"
+    try {
+        [System.Diagnostics.Process]::Start($psi) | Out-Null
+    } catch {
+        Write-Error "Failed to elevate privileges. Please run this script as Administrator manually."
+    }
+    Stop-Transcript
+    exit
+}
+
+# --------- 2. Initialize cache directory -----------
+$cacheDir = Join-Path $PWD "cache"
+if (-Not (Test-Path $cacheDir)) {
+    New-Item -ItemType Directory -Path $cacheDir | Out-Null
+}
+
+function Download-IfNotExist($url, $destPath) {
+    if (Test-Path $destPath) {
+        Write-Host "Using cached file: $destPath"
+    } else {
+        Write-Host "Downloading $url ..."
+        Invoke-WebRequest -Uri $url -OutFile $destPath
+        Write-Host "Saved to $destPath"
+    }
+}
+
+# --------- 3. Install OpenJDK 17 (local MSI) -----------
+$jdkInstallerPath = Join-Path $PWD "JDK\OpenJDK17U-jdk_x64_windows_hotspot_17.0.16_8.msi"
+if (-Not (Test-Path $jdkInstallerPath)) {
+    Write-Error "JDK installer not found at: $jdkInstallerPath"
+    Write-Error "Please place the OpenJDK MSI installer in the JDK folder before running this script."
+    Stop-Transcript
+    exit 1
+}
+
+Write-Host "Installing OpenJDK 17 from local MSI..."
+Start-Process msiexec.exe -ArgumentList "/i `"$jdkInstallerPath`" /quiet /norestart" -Wait
+
+$javaHome = "C:\Program Files\Eclipse Adoptium\jdk-17.0.16.8-hotspot"
+if (-Not (Test-Path $javaHome)) {
+    $javaHome = (Get-ChildItem "C:\Program Files\Eclipse Adoptium" -Directory | Where-Object { $_.Name -like "jdk-17*" } | Select-Object -First 1).FullName
+}
+Write-Host "Setting JAVA_HOME to $javaHome"
+[System.Environment]::SetEnvironmentVariable("JAVA_HOME", $javaHome, "Machine")
+
+$machinePath = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
+$pathArray = $machinePath.Split(';')
+if (-not ($pathArray -contains "$javaHome\bin")) {
+    $newPath = "$javaHome\bin;$machinePath"
+    [System.Environment]::SetEnvironmentVariable("Path", $newPath, "Machine")
+}
+
+# --------- 4. Download and install Android Command Line Tools -----------
+$androidToolsUrl = "https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip"
+$androidToolsZip = Join-Path $cacheDir "commandlinetools-win.zip"
+Download-IfNotExist $androidToolsUrl $androidToolsZip
+
+$androidSdkDir = "$env:USERPROFILE\android-sdk"
+New-Item -ItemType Directory -Force -Path $androidSdkDir | Out-Null
+
+Write-Host "Removing old Android Command Line Tools if present..."
+$cmdlineToolsDir = Join-Path $androidSdkDir "cmdline-tools"
+if (Test-Path $cmdlineToolsDir) {
+    Remove-Item $cmdlineToolsDir -Recurse -Force
+}
+Expand-Archive -Path $androidToolsZip -DestinationPath $cmdlineToolsDir -Force
+
+if (Test-Path (Join-Path $cmdlineToolsDir "latest")) {
+    Remove-Item (Join-Path $cmdlineToolsDir "latest") -Recurse -Force -ErrorAction SilentlyContinue
+}
+Rename-Item (Join-Path $cmdlineToolsDir "cmdline-tools") "latest"
+
+[System.Environment]::SetEnvironmentVariable("ANDROID_HOME", $androidSdkDir, "Machine")
+
+$androidPathBin = Join-Path $androidSdkDir "cmdline-tools\latest\bin"
+$androidPathPlat = Join-Path $androidSdkDir "platform-tools"
+
+$machinePath = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
+$pathArray = $machinePath.Split(';')
+
+if (-not ($pathArray -contains $androidPathBin)) {
+    $newPath = "$androidPathBin;$machinePath"
+    [System.Environment]::SetEnvironmentVariable("Path", $newPath, "Machine")
+}
+if (-not ($pathArray -contains $androidPathPlat)) {
+    $newPath = "$androidPathPlat;$machinePath"
+    [System.Environment]::SetEnvironmentVariable("Path", $newPath, "Machine")
+}
+
+# --------- 5. Install Android SDK components -----------
+Write-Host "Installing Android SDK components..."
+& "$androidPathBin\sdkmanager.bat" --sdk_root="$androidSdkDir" `
+    "platforms;android-34" `
+    "build-tools;34.0.0" `
+    "platform-tools" `
+    "cmdline-tools;latest"
+
+# --------- 6. Download and install Gradle 8.5 -----------
+$gradleUrl = "https://services.gradle.org/distributions/gradle-8.5-bin.zip"
+$gradleZip = Join-Path $cacheDir "gradle-8.5-bin.zip"
+Download-IfNotExist $gradleUrl $gradleZip
+
+$gradleDest = "$env:USERPROFILE\gradle"
+Write-Host "Removing old Gradle installation if present..."
+if (Test-Path $gradleDest) {
+    Remove-Item $gradleDest -Recurse -Force
+}
+Expand-Archive -Path $gradleZip -DestinationPath $gradleDest -Force
+
+$gradleBinPath = Join-Path $gradleDest "gradle-8.5\bin"
+$machinePath = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
+$pathArray = $machinePath.Split(';')
+
+if (-not ($pathArray -contains $gradleBinPath)) {
+    $newPath = "$gradleBinPath;$machinePath"
+    [System.Environment]::SetEnvironmentVariable("Path", $newPath, "Machine")
+    Write-Host "Gradle path added to PATH."
+} else {
+    Write-Host "Gradle path already exists in PATH."
+}
+
+# --------- Finish -----------
+Write-Host "`nAndroid development environment setup complete!"
+Write-Host "Please restart your terminal or computer to apply environment variable changes."
+
+# --------- End Logging -----------
+Stop-Transcript
